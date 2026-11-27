@@ -11,15 +11,15 @@ import org.json.JSONObject
 import org.jsoup.nodes.Element
 
 class LK21 : MainAPI() {
-    override var mainUrl = "https://tv.nontondrama.vip/"
+    override var mainUrl = "https://tv1.nontondrama.vip/"
     override var name = "LK21"
     override val hasMainPage = true
     override var lang = "id"
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.TvSeries, TvType.Movie)
 
-    private val movieUrl = "https://tv12.lk21official.cc/"
-    private val seriesUrl = "https://tv.nontondrama.vip/"
+    private val movieUrl = "https://tv13.lk21official.cc/"
+    private val seriesUrl = "https://tv1.nontondrama.vip/"
 
     private val defaultHeaders = mapOf(
         "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
