@@ -155,31 +155,20 @@ class Rebahin : MainAPI() {
         val doc = app.get(data, headers = ua).document
         val iframeUrls = linkedSetOf<String>()
 
-        fun collectFromDoc(d: org.jsoup.nodes.Document) {
-            d.select("div.gmr-embed-responsive iframe[src], iframe[src]").forEach { iframe ->
-                val src = iframe.attr("src").trim()
-                if (src.startsWith("http")) iframeUrls.add(src)
-            }
-            d.select("video source[src]").forEach { source ->
-                val src = source.attr("src").trim()
-                if (src.startsWith("http")) iframeUrls.add(src)
-            }
-        }
+        collectMediaUrls(doc, iframeUrls)
 
-        collectFromDoc(doc)
-
-        doc.select("ul.muvipro-player-tabs li a[href]").forEach { tab ->
+        for (tab in doc.select("ul.muvipro-player-tabs li a[href]")) {
             val href = tab.attr("href").trim()
-            if (href.isBlank() || href == "#") return@forEach
+            if (href.isBlank() || href == "#") continue
             val tabUrl = when {
                 href.startsWith("http") -> href
                 href.startsWith("?") -> "${data.substringBefore("?")}$href"
                 else -> fixUrl(href)
             }
-            if (tabUrl.trimEnd('/') == data.trimEnd('/')) return@forEach
+            if (tabUrl.trimEnd('/') == data.trimEnd('/')) continue
             try {
                 val tabDoc = app.get(tabUrl, headers = ua + ("Referer" to data)).document
-                collectFromDoc(tabDoc)
+                collectMediaUrls(tabDoc, iframeUrls)
             } catch (_: Exception) { }
         }
 
@@ -205,6 +194,17 @@ class Rebahin : MainAPI() {
         }
 
         return true
+    }
+
+    private fun collectMediaUrls(d: org.jsoup.nodes.Document, out: MutableSet<String>) {
+        for (iframe in d.select("div.gmr-embed-responsive iframe[src], iframe[src]")) {
+            val src = iframe.attr("src").trim()
+            if (src.startsWith("http")) out.add(src)
+        }
+        for (source in d.select("video source[src]")) {
+            val src = source.attr("src").trim()
+            if (src.startsWith("http")) out.add(src)
+        }
     }
 
     private suspend fun extractVidhidePlayerX(
@@ -321,7 +321,7 @@ class Rebahin : MainAPI() {
 
             if (checkAltServers) {
                 val altRegex = Regex("""<button[^>]+data-url=["']([^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
-                altRegex.findAll(html).forEach { m ->
+                for (m in altRegex.findAll(html)) {
                     val tag = m.value
                     val altUrl = m.groupValues[1].trim()
                     if (altUrl.isNotBlank() && !tag.contains("active") && altUrl != embedUrl) {
@@ -405,32 +405,31 @@ class Rebahin : MainAPI() {
     }
 
     private fun evalSimpleMath(expr: String): Int {
-        var idx = 0
         val s = expr.replace(" ", "")
+        val pos = intArrayOf(0)
+        return parseMathExpr(s, pos)
+    }
 
-        fun parseExpr(): Int {
-            var value = parseAtom()
-            while (idx < s.length && (s[idx] == '+' || s[idx] == '-')) {
-                val op = s[idx++]
-                val rhs = parseAtom()
-                value = if (op == '+') value + rhs else value - rhs
-            }
-            return value
+    private fun parseMathExpr(s: String, pos: IntArray): Int {
+        var value = parseMathAtom(s, pos)
+        while (pos[0] < s.length && (s[pos[0]] == '+' || s[pos[0]] == '-')) {
+            val op = s[pos[0]++]
+            val rhs = parseMathAtom(s, pos)
+            value = if (op == '+') value + rhs else value - rhs
         }
+        return value
+    }
 
-        fun parseAtom(): Int {
-            if (idx < s.length && s[idx] == '(') {
-                idx++
-                val v = parseExpr()
-                if (idx < s.length && s[idx] == ')') idx++
-                return v
-            }
-            val start = idx
-            while (idx < s.length && s[idx].isDigit()) idx++
-            return s.substring(start, idx).toInt()
+    private fun parseMathAtom(s: String, pos: IntArray): Int {
+        if (pos[0] < s.length && s[pos[0]] == '(') {
+            pos[0]++
+            val v = parseMathExpr(s, pos)
+            if (pos[0] < s.length && s[pos[0]] == ')') pos[0]++
+            return v
         }
-
-        return parseExpr()
+        val start = pos[0]
+        while (pos[0] < s.length && s[pos[0]].isDigit()) pos[0]++
+        return s.substring(start, pos[0]).toInt()
     }
 
     private fun unpackDeanEdwards(packed: String): String? {
@@ -444,21 +443,26 @@ class Rebahin : MainAPI() {
         val count = m.groupValues[3].toIntOrNull() ?: return null
         val dict = m.groupValues[4].split("|")
 
-        fun encodeBase(c: Int): String {
-            val prefix = if (c < radix) "" else encodeBase(c / radix)
-            val rem = c % radix
-            val digit = if (rem > 35) (rem + 29).toChar().toString() else rem.toString(36)
-            return prefix + digit
-        }
-
         for (i in (count - 1) downTo 0) {
             val replacement = dict.getOrNull(i)
             if (!replacement.isNullOrEmpty()) {
-                val word = encodeBase(i)
-                p = p.replace(Regex("\\b${Regex.escape(word)}\\b"), Regex.escapeReplacement(replacement))
+                val word = encodeBaseRadix(i, radix)
+                p = Regex("\\b${Regex.escape(word)}\\b").replace(p) { replacement }
             }
         }
         return p
+    }
+
+    private fun encodeBaseRadix(num: Int, radix: Int): String {
+        if (num == 0) return "0"
+        var n = num
+        val sb = StringBuilder()
+        while (n > 0) {
+            val rem = n % radix
+            sb.append(if (rem > 35) (rem + 29).toChar() else rem.toString(36)[0])
+            n /= radix
+        }
+        return sb.reverse().toString()
     }
 
     private fun decryptPlayerXResponse(encB64: String, ts: String, nc: String): String {
