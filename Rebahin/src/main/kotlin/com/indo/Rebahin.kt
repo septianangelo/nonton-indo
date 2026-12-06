@@ -6,7 +6,7 @@ import com.lagradost.cloudstream3.utils.newExtractorLink
 import org.json.JSONObject
 
 class Rebahin : MainAPI() {
-    override var mainUrl = "https://139.59.197.199"
+    override var mainUrl = "http://134.209.177.101"
     override var name = "Rebahin"
     override val hasMainPage = true
     override var lang = "id"
