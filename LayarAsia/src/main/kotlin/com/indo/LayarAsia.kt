@@ -118,6 +118,18 @@ class LayarAsia : MainAPI() {
             .trim()
     }
 
+    /**
+     * LayarAsia stores its posters on the Cloudflare-protected origin, so the direct image URLs
+     * return a challenge page. Most filenames embed the original Amazon image id, and that CDN
+     * is publicly reachable.
+     */
+    private fun amazonPosterUrl(url: String?): String? {
+        val raw = url?.trim()?.takeIf { it.startsWith("http") } ?: return null
+        val file = raw.substringBefore('?').substringAfterLast('/')
+        val id = Regex("""(MV5[A-Za-z0-9]+@?)\._V1""").find(file)?.groupValues?.getOrNull(1) ?: return null
+        return "https://m.media-amazon.com/images/M/$id._V1_SX300.jpg"
+    }
+
     private fun toSearchResponse(element: Element): SearchResponse? {
         val a = element.selectFirst("a[href]") ?: return null
         val rawHref = unwrapProxyUrl(a.attr("href"))
@@ -128,6 +140,7 @@ class LayarAsia : MainAPI() {
         val poster = (img?.attr("src")?.ifBlank { null }
             ?: img?.attr("data-src")?.ifBlank { null }
             ?: img?.attr("data-lazy-src")?.ifBlank { null })?.let { unwrapProxyUrl(it) }
+        val posterUrl = poster?.let { amazonPosterUrl(it) ?: fixUrlNull(it) }
 
         val rawTitle = a.attr("title").ifBlank { null }
             ?: element.selectFirst(".tt, .title, h2, h3, h4")?.text()?.ifBlank { null }
@@ -142,11 +155,11 @@ class LayarAsia : MainAPI() {
 
         return if (isMovie) {
             newMovieSearchResponse(title, href, TvType.Movie) {
-                this.posterUrl = poster?.let { fixUrlNull(it) }
+                this.posterUrl = posterUrl
             }
         } else {
             newAnimeSearchResponse(title, href, tvType) {
-                this.posterUrl = poster?.let { fixUrlNull(it) }
+                this.posterUrl = posterUrl
             }
         }
     }
@@ -199,11 +212,12 @@ class LayarAsia : MainAPI() {
         )
 
         val tmdb = TmdbHelper.getMetadata(title, isMovie, year)
+        val posterUrl = amazonPosterUrl(poster) ?: tmdb?.posterUrl ?: poster?.let { fixUrlNull(it) }
 
         return if (isMovie) {
             val streamUrl = epElements.firstOrNull()?.attr("href")?.let { fixUrlNull(unwrapProxyUrl(it)) } ?: directUrl
             newMovieLoadResponse(title, directUrl, TvType.Movie, streamUrl) {
-                this.posterUrl = tmdb?.posterUrl ?: poster?.let { fixUrlNull(it) }
+                this.posterUrl = posterUrl
                 this.backgroundPosterUrl = tmdb?.backgroundPosterUrl
                 this.plot = tmdb?.plot ?: plot
                 this.year = year
@@ -247,7 +261,7 @@ class LayarAsia : MainAPI() {
             }
 
             newTvSeriesLoadResponse(title, directUrl, TvType.AsianDrama, finalEpisodes) {
-                this.posterUrl = tmdb?.posterUrl ?: poster?.let { fixUrlNull(it) }
+                this.posterUrl = posterUrl
                 this.backgroundPosterUrl = tmdb?.backgroundPosterUrl
                 this.plot = tmdb?.plot ?: plot
                 this.year = year
@@ -290,6 +304,12 @@ class LayarAsia : MainAPI() {
             when {
                 src.contains("byse") || src.contains("bysesukior") -> {
                     extractByse(src, subtitleCallback, callback)
+                }
+                src.contains("morencius") || src.contains("vidhide") || src.contains("earnvids") ||
+                    src.contains("hgcloud") || src.contains("streamhg") -> {
+                    if (!extractPackedPlayer(src, data, subtitleCallback, callback)) {
+                        loadExtractor(src, data, subtitleCallback, callback)
+                    }
                 }
                 src.contains("upns") || src.contains("strp2p") || src.contains("p2pstream") -> {
                     extractUpns(src, subtitleCallback, callback)
@@ -337,7 +357,8 @@ class LayarAsia : MainAPI() {
     ): Boolean {
         return try {
             val originalDomain = Regex("""https?://([^/]+)""").find(embedUrl)?.groupValues?.getOrNull(1) ?: return false
-            val code = embedUrl.trimEnd('/').substringAfterLast('/').substringBefore('?').substringBefore('#').trim()
+            val code = Regex("""/(?:e|v|embed|api/videos)/([A-Za-z0-9_-]{4,})""").find(embedUrl)?.groupValues?.getOrNull(1)
+                ?: embedUrl.trimEnd('/').substringAfterLast('/').substringBefore('?').substringBefore('#').trim()
             if (code.isBlank()) return false
 
             val apiHeaders = mapOf(
@@ -433,6 +454,135 @@ class LayarAsia : MainAPI() {
                         }
                     )
                 }
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun readJsString(source: String, start: Int): Pair<String, Int>? {
+        if (start >= source.length) return null
+        val quote = source[start]
+        if (quote != '\'' && quote != '"') return null
+        val sb = StringBuilder()
+        var i = start + 1
+        while (i < source.length) {
+            val ch = source[i]
+            if (ch == '\\' && i + 1 < source.length) {
+                sb.append(ch).append(source[i + 1])
+                i += 2
+                continue
+            }
+            if (ch == quote) return sb.toString() to (i + 1)
+            sb.append(ch)
+            i++
+        }
+        return null
+    }
+
+    /**
+     * Unpacks the Dean Edwards style `eval(function(p,a,c,k,e,d){...}(...))` used by
+     * VidHide/StreamHG mirrors without executing remote JavaScript.
+     */
+    private fun unpackPacker(source: String): String? {
+        val idx = source.indexOf("eval(function(p,a,c,k,e,d)")
+        if (idx < 0) return null
+        val callStart = source.indexOf("}(", idx)
+        if (callStart < 0) return null
+        var pos = callStart + 2
+
+        fun skipWs() {
+            while (pos < source.length && source[pos].isWhitespace()) pos++
+        }
+
+        fun readNumber(): Int? {
+            skipWs()
+            if (pos >= source.length || source[pos] != ',') return null
+            pos++
+            skipWs()
+            val start = pos
+            while (pos < source.length && source[pos].isDigit()) pos++
+            return source.substring(start, pos).toIntOrNull()
+        }
+
+        skipWs()
+        val payload = readJsString(source, pos) ?: return null
+        pos = payload.second
+
+        val base = readNumber() ?: return null
+        val count = readNumber() ?: return null
+
+        skipWs()
+        if (pos >= source.length || source[pos] != ',') return null
+        pos++
+        skipWs()
+        val keywordString = readJsString(source, pos) ?: return null
+        val keywords = keywordString.first.split("|")
+
+        var out = payload.first
+        for (i in count - 1 downTo 0) {
+            val keyword = keywords.getOrNull(i) ?: continue
+            if (keyword.isEmpty()) continue
+            val token = packerToken(i, base)
+            if (token.isEmpty()) continue
+            out = Regex("\\b" + Regex.escape(token) + "\\b").replace(out) { keyword }
+        }
+        return out
+    }
+
+    private fun packerToken(value: Int, base: Int): String {
+        if (value < base) return packerDigit(value)
+        return packerToken(value / base, base) + packerDigit(value % base)
+    }
+
+    private fun packerDigit(value: Int): String {
+        return if (value > 35) (value + 29).toChar().toString()
+        else "0123456789abcdefghijklmnopqrstuvwxyz"[value].toString()
+    }
+
+    private suspend fun extractPackedPlayer(
+        embedUrl: String,
+        refererUrl: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        return try {
+            val embedHtml = app.get(
+                embedUrl,
+                headers = mapOf("User-Agent" to userAgent, "Referer" to refererUrl)
+            ).text
+
+            val unpacked = unpackPacker(embedHtml) ?: embedHtml
+            val m3u8Url = Regex("""https?://[^"'\s\\]+\.m3u8[^"'\s\\]*""").find(unpacked)
+                ?.value
+                ?.replace("\\/", "/")
+                ?.replace("&amp;", "&")
+                ?: return false
+
+            val origin = Regex("""https?://[^/]+""").find(embedUrl)?.value ?: embedUrl
+            val streamHeaders = mapOf("Referer" to embedUrl, "Origin" to origin)
+
+            val links = try {
+                M3u8Helper.generateM3u8("VidHide", m3u8Url, embedUrl, headers = streamHeaders)
+            } catch (_: Exception) {
+                emptyList()
+            }
+
+            if (links.isNotEmpty()) {
+                links.forEach(callback)
+            } else {
+                callback(
+                    newExtractorLink(
+                        "VidHide",
+                        "VidHide HLS",
+                        m3u8Url,
+                        type = ExtractorLinkType.M3U8
+                    ) {
+                        this.referer = embedUrl
+                        this.headers = streamHeaders
+                    }
+                )
             }
             true
         } catch (_: Exception) {
