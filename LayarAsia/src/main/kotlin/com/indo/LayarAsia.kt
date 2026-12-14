@@ -336,15 +336,33 @@ class LayarAsia : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         return try {
-            val domain = Regex("""https?://([^/]+)""").find(embedUrl)?.groupValues?.getOrNull(1) ?: return false
-            val code = Regex("""/e/([a-zA-Z0-9_-]+)""").find(embedUrl)?.groupValues?.getOrNull(1) ?: return false
-            val apiUrl = "https://$domain/api/videos/$code/"
+            val originalDomain = Regex("""https?://([^/]+)""").find(embedUrl)?.groupValues?.getOrNull(1) ?: return false
+            val code = embedUrl.trimEnd('/').substringAfterLast('/').substringBefore('?').substringBefore('#').trim()
+            if (code.isBlank()) return false
+
+            val apiHeaders = mapOf(
+                "User-Agent" to userAgent,
+                "Referer" to embedUrl,
+                "Accept" to "application/json, text/plain, */*"
+            )
+
+            // The embed host rotates and some hosts hand out dead stream tokens.
+            // /details points to the currently active host, which signs working tokens.
+            var apiDomain = originalDomain
+            try {
+                val details = app.get("https://$originalDomain/api/videos/$code/details", headers = apiHeaders).text
+                val embedFrameUrl = JSONObject(details).optString("embed_frame_url")
+                Regex("""https?://([^/]+)""").find(embedFrameUrl)?.groupValues?.getOrNull(1)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { apiDomain = it }
+            } catch (_: Exception) {
+            }
 
             val resp = app.get(
-                apiUrl,
+                "https://$apiDomain/api/videos/$code/",
                 headers = mapOf(
-                    "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
-                    "Referer" to embedUrl,
+                    "User-Agent" to userAgent,
+                    "Referer" to "https://$apiDomain/e/$code",
                     "Accept" to "application/json, text/plain, */*"
                 )
             ).text.trim()
@@ -392,8 +410,8 @@ class LayarAsia : MainAPI() {
                     M3u8Helper.generateM3u8(
                         "Byse",
                         m3u8Url,
-                        "https://$domain/",
-                        headers = mapOf("Referer" to "https://$domain/")
+                        "https://$apiDomain/",
+                        headers = mapOf("Referer" to "https://$apiDomain/")
                     )
                 } catch (_: Exception) {
                     emptyList()
@@ -410,8 +428,8 @@ class LayarAsia : MainAPI() {
                             type = ExtractorLinkType.M3U8
                         ) {
                             this.quality = quality
-                            this.referer = "https://$domain/"
-                            this.headers = mapOf("Referer" to "https://$domain/")
+                            this.referer = "https://$apiDomain/"
+                            this.headers = mapOf("Referer" to "https://$apiDomain/")
                         }
                     )
                 }
