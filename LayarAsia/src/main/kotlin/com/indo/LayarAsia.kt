@@ -9,6 +9,7 @@ import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.nicehttp.JsonAsString
 import org.json.JSONObject
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import javax.crypto.Cipher
@@ -24,10 +25,52 @@ class LayarAsia : MainAPI() {
     override val hasDownloadSupport = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.AsianDrama)
 
+    private val userAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36"
+
     private val headers = mapOf(
-        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36",
+        "User-Agent" to userAgent,
         "Referer" to "$mainUrl/"
     )
+
+    private val proxyHeaders = mapOf(
+        "User-Agent" to userAgent,
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language" to "id-ID,id;q=0.9,en;q=0.8"
+    )
+
+    private val proxyUrlRegex = Regex(
+        """^https?://translated\.turbopages\.org/proxy_[a-z]+/[^/]+/(https?)/(.+)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * LayarAsia is behind a site-wide Cloudflare managed challenge, so plain OkHttp requests
+     * always receive the "Just a moment..." page. Yandex Translate fetches the page from its
+     * own servers (which Cloudflare allows) and returns the rendered HTML.
+     */
+    private fun proxiedUrl(url: String): String {
+        val encoded = java.net.URLEncoder.encode(unwrapProxyUrl(url), "UTF-8")
+        return "https://translate.yandex.com/translate?url=$encoded&lang=id-id"
+    }
+
+    /** Turn a translated.turbopages.org proxy link back into the original LayarAsia URL. */
+    private fun unwrapProxyUrl(raw: String): String {
+        val cleaned = raw.trim().replace("&amp;", "&")
+        val match = proxyUrlRegex.matchEntire(cleaned) ?: return cleaned
+        return "${match.groupValues[1]}://${match.groupValues[2]}"
+    }
+
+    private suspend fun getDoc(url: String): Document {
+        val originalUrl = unwrapProxyUrl(url)
+        return try {
+            val body = app.get(proxiedUrl(originalUrl), headers = proxyHeaders).text
+            Jsoup.parse(body, originalUrl)
+        } catch (_: Exception) {
+            // Fallback for users who already have a working VPN/proxy.
+            app.get(originalUrl, headers = headers).document
+        }
+    }
 
     override val mainPage = mainPageOf(
         "$mainUrl/" to "Rilisan Terbaru",
@@ -55,7 +98,7 @@ class LayarAsia : MainAPI() {
             }
         }
 
-        val doc = app.get(url, headers = headers).document
+        val doc = getDoc(url)
         val items = doc.select("article.bs, .listupd article, .film-item, article").mapNotNull { toSearchResponse(it) }
         return newHomePageResponse(request.name, items)
     }
@@ -63,7 +106,7 @@ class LayarAsia : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8")
         val url = "$mainUrl/?s=$encoded"
-        val doc = app.get(url, headers = headers).document
+        val doc = getDoc(url)
         return doc.select("article.bs, .listupd article, article").mapNotNull { toSearchResponse(it) }
     }
 
@@ -77,14 +120,14 @@ class LayarAsia : MainAPI() {
 
     private fun toSearchResponse(element: Element): SearchResponse? {
         val a = element.selectFirst("a[href]") ?: return null
-        val rawHref = a.attr("href").trim()
+        val rawHref = unwrapProxyUrl(a.attr("href"))
         if (rawHref.isBlank() || rawHref.startsWith("#")) return null
         val href = fixUrlNull(rawHref) ?: return null
 
         val img = element.selectFirst("img")
-        val poster = img?.attr("src")?.ifBlank { null }
+        val poster = (img?.attr("src")?.ifBlank { null }
             ?: img?.attr("data-src")?.ifBlank { null }
-            ?: img?.attr("data-lazy-src")?.ifBlank { null }
+            ?: img?.attr("data-lazy-src")?.ifBlank { null })?.let { unwrapProxyUrl(it) }
 
         val rawTitle = a.attr("title").ifBlank { null }
             ?: element.selectFirst(".tt, .title, h2, h3, h4")?.text()?.ifBlank { null }
@@ -109,19 +152,20 @@ class LayarAsia : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        var doc = app.get(url, headers = headers).document
+        val directUrl = unwrapProxyUrl(url)
+        var doc = getDoc(directUrl)
 
         // If the URL is an episode URL, look for the parent series link
-        if (!url.contains("/series/")) {
+        if (!directUrl.contains("/series/")) {
             val seriesUrl = doc.select("a[href*='/series/']").firstOrNull { a ->
-                val h = a.attr("href")
+                val h = unwrapProxyUrl(a.attr("href"))
                 !h.contains("?type=") && !h.contains("?genre") && !h.contains("?country") && !h.contains("?status")
-            }?.attr("href")
+            }?.attr("href")?.let { unwrapProxyUrl(it) }
 
             if (!seriesUrl.isNullOrBlank()) {
                 val fullSeriesUrl = fixUrl(seriesUrl)
                 try {
-                    val sDoc = app.get(fullSeriesUrl, headers = headers).document
+                    val sDoc = getDoc(fullSeriesUrl)
                     if (sDoc.select(".eplister li a, .episodelst li a").isNotEmpty()) {
                         doc = sDoc
                     }
@@ -151,14 +195,14 @@ class LayarAsia : MainAPI() {
         val isMovie = epElements.size <= 1 && (
             doc.select(".spe, .info-content").text().contains("Movie", ignoreCase = true) ||
             tags.any { it.contains("movie", ignoreCase = true) } ||
-            url.contains("type=movie")
+            directUrl.contains("type=movie")
         )
 
         val tmdb = TmdbHelper.getMetadata(title, isMovie, year)
 
         return if (isMovie) {
-            val streamUrl = epElements.firstOrNull()?.attr("href")?.let { fixUrlNull(it) } ?: url
-            newMovieLoadResponse(title, url, TvType.Movie, streamUrl) {
+            val streamUrl = epElements.firstOrNull()?.attr("href")?.let { fixUrlNull(unwrapProxyUrl(it)) } ?: directUrl
+            newMovieLoadResponse(title, directUrl, TvType.Movie, streamUrl) {
                 this.posterUrl = tmdb?.posterUrl ?: poster?.let { fixUrlNull(it) }
                 this.backgroundPosterUrl = tmdb?.backgroundPosterUrl
                 this.plot = tmdb?.plot ?: plot
@@ -173,7 +217,8 @@ class LayarAsia : MainAPI() {
             }
         } else {
             val episodes = epElements.mapNotNull { a ->
-                val epHref = a.attr("href").ifBlank { return@mapNotNull null }
+                val epHref = unwrapProxyUrl(a.attr("href"))
+                if (epHref.isBlank()) return@mapNotNull null
                 val epUrl = fixUrlNull(epHref) ?: return@mapNotNull null
                 val epTitle = a.text().trim()
 
@@ -192,7 +237,7 @@ class LayarAsia : MainAPI() {
 
             val finalEpisodes = if (episodes.isEmpty()) {
                 listOf(
-                    newEpisode(url) {
+                    newEpisode(directUrl) {
                         this.name = "Episode 1"
                         this.episode = 1
                     }
@@ -201,7 +246,7 @@ class LayarAsia : MainAPI() {
                 episodes
             }
 
-            newTvSeriesLoadResponse(title, url, TvType.AsianDrama, finalEpisodes) {
+            newTvSeriesLoadResponse(title, directUrl, TvType.AsianDrama, finalEpisodes) {
                 this.posterUrl = tmdb?.posterUrl ?: poster?.let { fixUrlNull(it) }
                 this.backgroundPosterUrl = tmdb?.backgroundPosterUrl
                 this.plot = tmdb?.plot ?: plot
@@ -223,13 +268,13 @@ class LayarAsia : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val doc = app.get(data, headers = headers).document
+        val doc = getDoc(data)
 
         val iframes = mutableListOf<String>()
 
         // 1. Direct iframe in embed_holder, pembed, player-embed
         doc.select("#embed_holder iframe[src], #pembed iframe[src], .player-embed iframe[src]").forEach {
-            val src = it.attr("src").trim()
+            val src = unwrapProxyUrl(it.attr("src"))
             if (src.isNotBlank() && !src.startsWith("about:") && !src.startsWith("javascript:")) {
                 iframes.add(fixUrl(src))
             }
@@ -238,7 +283,7 @@ class LayarAsia : MainAPI() {
         // 2. Mirror select options
         doc.select("select.mirror option, select[name='mirror'] option").forEach { opt ->
             val valStr = opt.attr("value").trim()
-            extractSrcFromOption(valStr)?.let { iframes.add(fixUrl(it)) }
+            extractSrcFromOption(valStr)?.let { iframes.add(fixUrl(unwrapProxyUrl(it))) }
         }
 
         for (src in iframes.distinct()) {
