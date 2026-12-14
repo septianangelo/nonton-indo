@@ -120,12 +120,29 @@ class LayarAsia : MainAPI() {
 
     /**
      * LayarAsia stores its posters on the Cloudflare-protected origin, so the direct image URLs
-     * return a challenge page. Most filenames embed the original Amazon image id, and that CDN
-     * is publicly reachable.
+     * return a challenge page. The filenames still contain the original image ids:
+     * movies use the Amazon image id, series use the MyDramaList image hash.
      */
-    private fun amazonPosterUrl(url: String?): String? {
+    private fun posterCdnUrl(url: String?): String? {
         val raw = url?.trim()?.takeIf { it.startsWith("http") } ?: return null
         val file = raw.substringBefore('?').substringAfterLast('/')
+        amazonPosterUrl(file)?.let { return it }
+
+        var base = file.replace(Regex("""-\d+x\d+\.(?:jpe?g|png|webp|gif)$""", RegexOption.IGNORE_CASE), "")
+        base = base.replace(Regex("""\.(?:jpe?g|png|webp|gif)$""", RegexOption.IGNORE_CASE), "")
+        val hash = base.replace(Regex("""^\d+-\d+-"""), "")
+        if (hash.isBlank() || hash.contains("-scaled", ignoreCase = true) || hash.all { it.isDigit() }) return null
+
+        val hasTimestampPrefix = hash != base
+        val looksLikeMdlHash = hash.matches(Regex("""^[A-Za-z0-9]+_[0-9][a-z]$"""))
+        return if (hasTimestampPrefix || looksLikeMdlHash) {
+            "https://i.mydramalist.com/$hash.jpg"
+        } else {
+            null
+        }
+    }
+
+    private fun amazonPosterUrl(file: String): String? {
         val id = Regex("""(MV5[A-Za-z0-9]+@?)\._V1""").find(file)?.groupValues?.getOrNull(1) ?: return null
         return "https://m.media-amazon.com/images/M/$id._V1_SX300.jpg"
     }
@@ -140,7 +157,7 @@ class LayarAsia : MainAPI() {
         val poster = (img?.attr("src")?.ifBlank { null }
             ?: img?.attr("data-src")?.ifBlank { null }
             ?: img?.attr("data-lazy-src")?.ifBlank { null })?.let { unwrapProxyUrl(it) }
-        val posterUrl = poster?.let { amazonPosterUrl(it) ?: fixUrlNull(it) }
+        val posterUrl = poster?.let { posterCdnUrl(it) ?: fixUrlNull(it) }
 
         val rawTitle = a.attr("title").ifBlank { null }
             ?: element.selectFirst(".tt, .title, h2, h3, h4")?.text()?.ifBlank { null }
@@ -212,7 +229,7 @@ class LayarAsia : MainAPI() {
         )
 
         val tmdb = TmdbHelper.getMetadata(title, isMovie, year)
-        val posterUrl = amazonPosterUrl(poster) ?: tmdb?.posterUrl ?: poster?.let { fixUrlNull(it) }
+        val posterUrl = posterCdnUrl(poster) ?: tmdb?.posterUrl ?: poster?.let { fixUrlNull(it) }
 
         return if (isMovie) {
             val streamUrl = epElements.firstOrNull()?.attr("href")?.let { fixUrlNull(unwrapProxyUrl(it)) } ?: directUrl
