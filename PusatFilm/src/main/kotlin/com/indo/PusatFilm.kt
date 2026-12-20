@@ -29,16 +29,7 @@ class PusatFilm : MainAPI() {
         "$mainUrl/series?sort=release" to "Serial TV Terbaru",
         "$mainUrl/movie?sort=popular" to "Film Populer",
         "$mainUrl/series?sort=popular" to "Serial Populer",
-        "$mainUrl/movie?sort=rating" to "Rating Tertinggi",
-        "$mainUrl/network/netflix" to "Netflix Originals",
-        "$mainUrl/movie?sort=latest&country=indonesia" to "Film Indonesia",
-        "$mainUrl/series?sort=latest&country=south-korea" to "Drama Korea",
-        "$mainUrl/movie?sort=latest" to "Film Baru Ditambahkan",
-        "$mainUrl/series?sort=latest" to "Episode Terbaru",
-        "$mainUrl/u/rizkyantoadnil6/collection/70" to "Marvel Cinematic Universe",
-        "$mainUrl/u/kamaluzi88/collection/188" to "Film Horror Jepang",
-        "$mainUrl/u/kamaluzi88/collection/187" to "Makoto Shinkai",
-        "$mainUrl/u/nebula_aurum/collection/176" to "Wizarding World"
+        "$mainUrl/movie?sort=rating" to "Rating Tertinggi"
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -139,35 +130,7 @@ class PusatFilm : MainAPI() {
         val year = Regex("""\b(19\d{2}|20\d{2})\b""").find(rawTitle)?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: Regex("""\b(19\d{2}|20\d{2})\b""").find(doc.select(".text-sm, .meta").text())?.groupValues?.getOrNull(1)?.toIntOrNull()
 
-        val htmlTags = doc.select("a[href*='/genre/']").map { it.text().trim() }.filter { it.isNotBlank() }
-
-        // JSON-LD carries the full metadata even when the visible markup is incomplete.
-        var jsonGenres = emptyList<String>()
-        var jsonActors = emptyList<Actor>()
-        var jsonYear: Int? = null
-        doc.select("script[type='application/ld+json']").forEach { script ->
-            try {
-                val obj = JSONObject(script.html().trim())
-                val type = obj.optString("@type", "")
-                if (type.equals("Movie", ignoreCase = true) || type.equals("TVSeries", ignoreCase = true)) {
-                    obj.optJSONArray("genre")?.let { arr ->
-                        jsonGenres = (0 until arr.length()).mapNotNull { arr.optString(it).ifBlank { null } }
-                    }
-                    obj.optJSONArray("actor")?.let { arr ->
-                        jsonActors = (0 until arr.length()).mapNotNull { i ->
-                            arr.optJSONObject(i)?.optString("name")?.ifBlank { null }?.let { Actor(it, null) }
-                        }
-                    }
-                    jsonYear = obj.optString("datePublished", "").take(4).toIntOrNull()
-                }
-            } catch (_: Exception) {
-            }
-        }
-
-        val country = doc.selectFirst("a[href^='/country/']")?.text()?.trim()?.takeIf { it.isNotBlank() }
-        val finalTags = (if (jsonGenres.isNotEmpty()) jsonGenres else htmlTags).toMutableList()
-        country?.let { if (!finalTags.contains(it)) finalTags.add(it) }
-        val finalYear = jsonYear ?: year
+        val tags = doc.select("a[href*='/genre/']").map { it.text().trim() }.filter { it.isNotBlank() }
 
         val isSeries = url.contains("/series/")
 
@@ -211,17 +174,15 @@ class PusatFilm : MainAPI() {
             newTvSeriesLoadResponse(title, url, TvType.TvSeries, finalEpisodes) {
                 this.posterUrl = poster?.let { fixUrlNull(it) }
                 this.plot = plot
-                this.year = finalYear
-                this.tags = finalTags
-                if (jsonActors.isNotEmpty()) this.actors = jsonActors
+                this.year = year
+                this.tags = tags
             }
         } else {
             newMovieLoadResponse(title, url, TvType.Movie, url) {
                 this.posterUrl = poster?.let { fixUrlNull(it) }
                 this.plot = plot
-                this.year = finalYear
-                this.tags = finalTags
-                if (jsonActors.isNotEmpty()) this.actors = jsonActors
+                this.year = year
+                this.tags = tags
             }
         }
     }
