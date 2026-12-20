@@ -12,7 +12,7 @@ import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
 class PusatFilm : MainAPI() {
-    override var mainUrl = "https://new1.pusatfilm21info.com"
+    override var mainUrl = "https://new3.pusatfilm21info.com"
     override var name = "PusatFilm"
     override val hasMainPage = true
     override var lang = "id"

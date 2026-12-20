@@ -11,7 +11,7 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 class Idlix : MainAPI() {
-    override var mainUrl = "https://z3.idlixku.com"
+    override var mainUrl = "https://z4.idlixku.com"
     override var name = "Idlix"
     override val hasMainPage = true
     override var lang = "id"
@@ -56,7 +56,11 @@ class Idlix : MainAPI() {
             val title = item.optString("title", "")
             if (slug.isBlank() || title.isBlank()) return@mapNotNull null
             val posterPath = item.optString("posterPath", "")
-            val poster = if (posterPath.isNotBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else null
+            val poster = when {
+                posterPath.startsWith("http") -> posterPath
+                posterPath.isNotBlank() -> "https://image.tmdb.org/t/p/w500$posterPath"
+                else -> null
+            }
             val voteAvg = item.opt("voteAverage").let { v ->
                 when (v) {
                     is Number -> v.toDouble()
@@ -89,7 +93,11 @@ class Idlix : MainAPI() {
             val title = item.optString("title", "")
             if (slug.isBlank() || title.isBlank()) return@mapNotNull null
             val posterPath = item.optString("posterPath", "")
-            val poster = if (posterPath.isNotBlank()) "https://image.tmdb.org/t/p/w500$posterPath" else null
+            val poster = when {
+                posterPath.startsWith("http") -> posterPath
+                posterPath.isNotBlank() -> "https://image.tmdb.org/t/p/w500$posterPath"
+                else -> null
+            }
             val contentType = item.optString("contentType", "movie")
             val voteAvg = item.opt("voteAverage").let { v ->
                 when (v) {
@@ -313,6 +321,21 @@ class Idlix : MainAPI() {
             val playInfo = JSONObject(playInfoResp.text ?: return false)
             val gateToken = playInfo.optString("gateToken", "")
             if (gateToken.isBlank()) return false
+
+            // Newer IDLIX releases require a Cloudflare Turnstile token for guest playback.
+            // /session/claim rejects requests without it, so skip the 15s unlock wait when
+            // verification is required and there is no pre-unlocked master URL.
+            val verification = playInfo.optJSONObject("verification")
+            if (verification != null && verification.optString("siteKey").isNotBlank()) {
+                val earlyMaster = playInfo.optString("initialMasterUrl", "")
+                if (earlyMaster.isNotBlank()) {
+                    callback(newExtractorLink("Idlix", "Idlix", earlyMaster, type = ExtractorLinkType.M3U8) {
+                        this.referer = "$mainUrl/"
+                    })
+                    return true
+                }
+                return false
+            }
 
             val kind = playInfo.optString("kind", "")
             if (kind == "gate") {
