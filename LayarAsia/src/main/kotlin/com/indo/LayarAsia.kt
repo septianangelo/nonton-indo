@@ -61,32 +61,10 @@ class LayarAsia : MainAPI() {
         return "${match.groupValues[1]}://${match.groupValues[2]}"
     }
 
-    @Volatile
-    private var cachedProxySession: String? = null
-
     private suspend fun getDoc(url: String): Document {
         val originalUrl = unwrapProxyUrl(url)
-
-        // Reusing the translate session skips the Yandex redirect (about 1.3s per page).
-        val session = cachedProxySession
-        if (!session.isNullOrBlank()) {
-            val direct = "https://translated.turbopages.org/proxy_u/$session/https/" +
-                originalUrl.removePrefix("https://").removePrefix("http://")
-            try {
-                val body = app.get(direct, headers = proxyHeaders).text
-                if (body.contains("<article") || body.contains("<h1")) {
-                    return Jsoup.parse(body, originalUrl)
-                }
-            } catch (_: Exception) {
-            }
-            cachedProxySession = null
-        }
-
         return try {
-            val resp = app.get(proxiedUrl(originalUrl), headers = proxyHeaders)
-            val body = resp.text
-            Regex("proxy_u/([^/]+)/").find(resp.url)?.groupValues?.getOrNull(1)?.let { cachedProxySession = it }
-            if (body.contains("Just a moment", ignoreCase = true)) throw IllegalStateException("challenge")
+            val body = app.get(proxiedUrl(originalUrl), headers = proxyHeaders).text
             Jsoup.parse(body, originalUrl)
         } catch (_: Exception) {
             // Fallback for users who already have a working VPN/proxy.
