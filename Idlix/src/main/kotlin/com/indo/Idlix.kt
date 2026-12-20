@@ -123,7 +123,20 @@ class Idlix : MainAPI() {
         val raw = resp.text ?: throw ErrorLoadingException("No response")
         val html = raw.replace("\\\"", "\"")
 
-        val title = Regex("\"og:title\",\"content\":\"([^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
+        val isSeries = url.contains("/series/")
+        val detailSlug = if (isSeries) {
+            url.substringAfter("/series/").substringBefore("/").substringBefore("?")
+        } else {
+            url.substringAfter("/movie/").substringBefore("/").substringBefore("?")
+        }
+        val detailJson = try {
+            val path = if (isSeries) "api/series/$detailSlug" else "api/movies/$detailSlug"
+            JSONObject(app.get("$mainUrl/$path", headers = apiHeaders, interceptor = cfKiller).text)
+        } catch (_: Exception) {
+            null
+        }
+
+        var title = Regex("\"og:title\",\"content\":\"([^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
             ?: Regex("<title>([^<]+)</title>").find(html)?.groupValues?.getOrNull(1)
             ?: throw ErrorLoadingException("Title not found")
 
@@ -144,7 +157,38 @@ class Idlix : MainAPI() {
         val voteAvg = Regex("\"voteAverage\":\"?([0-9.]+)\"?").find(html)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
         val score = Score.from10(voteAvg)
 
-        val isSeries = url.contains("/series/")
+        detailJson?.optString("title")?.ifBlank { null }?.let { title = it }
+        val finalPoster = detailJson?.optString("posterPath")?.ifBlank { null }?.let {
+            if (it.startsWith("http")) it else "https://image.tmdb.org/t/p/w500$it"
+        } ?: poster
+        val finalPlot = detailJson?.optString("overview")?.ifBlank { null }?.ifBlank { null } ?: description
+        val finalYear = detailJson?.optString("releaseDate")?.ifBlank { null }?.take(4)?.toIntOrNull()
+            ?: detailJson?.optString("firstAirDate")?.ifBlank { null }?.take(4)?.toIntOrNull()
+            ?: year
+        val finalTags = mutableListOf<String>()
+        detailJson?.optJSONArray("genres")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.optString("name")?.ifBlank { null }?.let { finalTags.add(it) }
+            }
+        }
+        if (finalTags.isEmpty()) finalTags.addAll(tags)
+        detailJson?.optString("country")?.ifBlank { null }?.let { if (!finalTags.contains(it)) finalTags.add(it) }
+        val finalActors = mutableListOf<Actor>()
+        detailJson?.optJSONArray("cast")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val actor = arr.optJSONObject(i) ?: continue
+                val actorName = actor.optString("name").ifBlank { null } ?: continue
+                val path = actor.optString("profilePath").ifBlank { null }
+                val image = when {
+                    path.isNullOrBlank() -> null
+                    path.startsWith("http") -> path
+                    else -> "https://image.tmdb.org/t/p/w500$path"
+                }
+                finalActors.add(Actor(actorName, image))
+            }
+        }
+        val finalScore = detailJson?.optString("voteAverage")?.toDoubleOrNull()?.let { Score.from10(it) } ?: score
+
         return if (isSeries) {
             val slug = url.substringAfter("/series/").substringBefore("/").substringBefore("?")
             val episodeUrls = mutableListOf<Episode>()
@@ -209,11 +253,13 @@ class Idlix : MainAPI() {
                 }
             }
             newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodeUrls) {
-                posterUrl = poster; plot = description; this.tags = tags; this.year = year; this.score = score
+                posterUrl = finalPoster; plot = finalPlot; this.tags = finalTags; this.year = finalYear; this.score = finalScore
+                if (finalActors.isNotEmpty()) this.actors = finalActors
             }
         } else {
             newMovieLoadResponse(title, url, TvType.Movie, url) {
-                posterUrl = poster; plot = description; this.tags = tags; this.year = year; this.score = score
+                posterUrl = finalPoster; plot = finalPlot; this.tags = finalTags; this.year = finalYear; this.score = finalScore
+                if (finalActors.isNotEmpty()) this.actors = finalActors
             }
         }
     }
