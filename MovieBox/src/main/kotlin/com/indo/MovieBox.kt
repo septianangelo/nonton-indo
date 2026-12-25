@@ -44,6 +44,7 @@ class MovieBox : MainAPI() {
     )
 
     private var cachedPlaySession: PlaySession? = null
+    private var lastPlayError: String? = null
 
     override val mainPage = mainPageOf(
         "872031290915189720" to "Trending",
@@ -390,7 +391,8 @@ class MovieBox : MainAPI() {
                 expiresAt = crypto.optLong("expires_at", nowSec + 1800),
                 serverOffsetSec = serverTime - nowSec
             ).also { cachedPlaySession = it }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastPlayError = "session: ${e.javaClass.simpleName} ${e.message?.take(120)}"
             null
         }
     }
@@ -463,7 +465,10 @@ class MovieBox : MainAPI() {
                 "x-fetc-url" to "h5sec ",
                 "x-fetch-thief" to "everyday "
             )
-            val data = JSONObject(app.get(url, headers = headers).text).optJSONObject("data") ?: return false
+            val playResp = app.get(url, headers = headers)
+            val playText = playResp.text
+            lastPlayError = "v2 status=${playResp.code} body=${playText.take(140)}"
+            val data = JSONObject(playText).optJSONObject("data") ?: return false
             val iv = data.optString("iv").ifBlank { return false }
             val ciphertext = data.optString("ciphertext").ifBlank { return false }
             val aad = """[1,"${session.kid}","${session.site}","$requestId"]""".toByteArray()
@@ -491,7 +496,10 @@ class MovieBox : MainAPI() {
                     }
                 }
             }
-            if (streams.isEmpty()) return false
+            if (streams.isEmpty()) {
+                lastPlayError = "v2 decrypted but streams empty: ${decrypted.toString().take(160)}"
+                return false
+            }
 
             for (item in streams) {
                 val u = item["url"]?.toString()?.takeIf { it.startsWith("http") } ?: continue
@@ -530,7 +538,8 @@ class MovieBox : MainAPI() {
                 }
             }
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            lastPlayError = "v2 error: ${e.javaClass.simpleName} ${e.message?.take(140)}"
             false
         }
     }
@@ -666,6 +675,9 @@ class MovieBox : MainAPI() {
             }
         }
 
-        return found
+        if (!found) {
+            throw ErrorLoadingException("MovieBox gagal ambil stream: ${lastPlayError ?: "tidak ada link"} / ${detailPath.take(60)}")
+        }
+        return true
     }
 }
