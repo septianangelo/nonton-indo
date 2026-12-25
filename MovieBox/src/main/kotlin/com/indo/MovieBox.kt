@@ -6,6 +6,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
 import com.lagradost.nicehttp.JsonAsString
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.URLDecoder
 import java.security.KeyFactory
@@ -255,7 +256,7 @@ class MovieBox : MainAPI() {
                 }
 
                 eps.forEach { ep ->
-                    episodes.add(newEpisode("$mainUrl/moviesDetail/$detailPath?sid=$dubSubjectId&se=$seasonNo&ep=$ep") {
+                    episodes.add(newEpisode("$mainUrl/movies/$detailPath?sid=$dubSubjectId&se=$seasonNo&ep=$ep") {
                         this.season = seasonNo
                         this.episode = ep
                         this.name = "Episode $ep"
