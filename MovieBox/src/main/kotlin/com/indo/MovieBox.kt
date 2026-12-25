@@ -9,7 +9,7 @@ import com.lagradost.nicehttp.JsonAsString
 import java.security.MessageDigest
 
 class MovieBox : MainAPI() {
-    override var mainUrl = "https://themoviebox.org"
+    override var mainUrl = "https://officialmoviebox.com"
     private val apiBase = "https://h5-api.aoneroom.com"
 
     override var name = "MovieBox"
@@ -339,6 +339,14 @@ class MovieBox : MainAPI() {
 
                 all.forEach { item ->
                     val u = item["url"]?.toString()?.takeIf { it.startsWith("http") } ?: return@forEach
+                    val durationSec = toInt(item["duration"]) ?: 0
+                    val sizeBytes = item["size"]?.toString()?.toLongOrNull() ?: 0L
+                    if (durationSec in 1..30 && sizeBytes < 3_000_000 && u.contains("macdn.aoneroom.com/other/")) {
+                        throw ErrorLoadingException(
+                            "MovieBox sekarang cuma mengirim video promo \"Update now\" ke client web/extension. " +
+                                "Stream film asli hanya tersedia lewat aplikasi Android resminya."
+                        )
+                    }
                     val res = item["resolutions"]?.toString()
                     val streamId = item["id"]?.toString()?.takeIf { it.isNotBlank() }
 
