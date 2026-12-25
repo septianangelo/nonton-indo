@@ -47,9 +47,15 @@ class MovieBox : MainAPI() {
     private var lastPlayError: String? = null
 
     override val mainPage = mainPageOf(
-        "872031290915189720" to "Trending",
-        "4380734070238626200" to "K-Drama: New Release",
-        "6528093688173053896" to "Trending Indonesia"
+        "home" to "MovieBox"
+    )
+
+    private data class HomeSection(
+        val opId: String,
+        val type: String,
+        val title: String,
+        val itemDataId: String,
+        val subjects: List<JSONObject>
     )
 
     private val baseHeaders = mapOf(
@@ -114,8 +120,9 @@ class MovieBox : MainAPI() {
     }
 
     private fun toTvType(subjectType: Int?): TvType = when (subjectType) {
-        2 -> TvType.Anime
-        3 -> TvType.TvSeries
+        2 -> TvType.TvSeries
+        3 -> TvType.Anime
+        7 -> TvType.TvSeries
         else -> TvType.Movie
     }
 
@@ -159,14 +166,142 @@ class MovieBox : MainAPI() {
         }
     }
 
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val rankingId = request.data
-        val raw = apiGetWithToken("/wefeed-h5api-bff/ranking-list/content?id=$rankingId&page=$page&perPage=12")
-        val items = toSubjectList(raw)
-            .mapNotNull { toSearchResponseFromSubject(it) }
-            .distinctBy { it.url }
+    private fun bannerItemToSubject(item: JSONObject): JSONObject {
+        val result = JSONObject()
+        result.put("subjectId", item.optString("subjectId"))
+        result.put("subjectType", item.optInt("subjectType", 1))
+        result.put("title", item.optString("title"))
+        result.put("detailPath", item.optString("detailPath"))
+        val cover = JSONObject()
+        cover.put("url", item.optJSONObject("image")?.optString("url").orEmpty())
+        result.put("cover", cover)
+        return result
+    }
 
-        return newHomePageResponse(request.name, items)
+    private fun toSearchResponseFromJson(subject: JSONObject): SearchResponse? {
+        val path = subject.optString("detailPath").ifBlank { return null }
+        val title = subject.optString("title").ifBlank { return null }
+        val subjectType = subject.optInt("subjectType", 1)
+        val tvType = toTvType(subjectType)
+        val cover = subject.optJSONObject("cover")?.optString("url")?.ifBlank { null }
+            ?: subject.optJSONObject("image")?.optString("url")?.ifBlank { null }
+        val imdbRating = subject.opt("imdbRatingValue")?.toString()?.toDoubleOrNull()
+        val url = "$mainUrl/movies/$path"
+
+        return when (tvType) {
+            TvType.TvSeries -> newTvSeriesSearchResponse(title, url, TvType.TvSeries) {
+                this.posterUrl = cover
+                this.score = Score.from10(imdbRating)
+            }
+            TvType.Anime -> newAnimeSearchResponse(title, url, TvType.Anime) {
+                this.posterUrl = cover
+                this.score = Score.from10(imdbRating)
+            }
+            else -> newMovieSearchResponse(title, url, TvType.Movie) {
+                this.posterUrl = cover
+                this.score = Score.from10(imdbRating)
+            }
+        }
+    }
+
+    private suspend fun fetchHomeSections(): List<HomeSection> {
+        val host = mainUrl.substringAfter("://").substringBefore("/")
+        val headers = baseHeaders + mapOf(
+            "Accept" to "application/json",
+            "X-Request-Lang" to "en",
+            "Referer" to "$mainUrl/"
+        )
+        val resp = app.get("$apiBase/wefeed-h5api-bff/home?host=$host", headers = headers)
+
+        try {
+            val xUser = resp.headers["x-user"]
+            if (!xUser.isNullOrBlank()) {
+                val token = JSONObject(xUser).optString("token")
+                if (token.isNotBlank()) bearerToken = token
+            }
+        } catch (_: Exception) {
+        }
+
+        val ops = JSONObject(resp.text).optJSONObject("data")?.optJSONArray("operatingList")
+            ?: return emptyList()
+        val sections = mutableListOf<HomeSection>()
+        val seen = mutableSetOf<String>()
+
+        for (i in 0 until ops.length()) {
+            val op = ops.optJSONObject(i) ?: continue
+            val opId = op.optString("opId")
+            if (opId == "5675838686378840096") continue
+
+            val type = op.optString("type")
+            var title = op.optString("title").trim()
+            val subjects = mutableListOf<JSONObject>()
+
+            when (type) {
+                "BANNER" -> {
+                    val items = op.optJSONObject("banner")?.optJSONArray("items")
+                    if (items != null) {
+                        for (j in 0 until items.length()) {
+                            val item = items.optJSONObject(j) ?: continue
+                            val subject = item.optJSONObject("subject")
+                            if (subject != null && subject.optString("detailPath").isNotBlank()) {
+                                subjects.add(subject)
+                            } else if (item.optString("detailPath").isNotBlank()) {
+                                subjects.add(bannerItemToSubject(item))
+                            }
+                        }
+                    }
+                    if (subjects.isNotEmpty()) title = "Featured"
+                }
+                "SPORT_LIVE", "CUSTOM", "FILTER" -> continue
+                else -> {
+                    val items = op.optJSONArray("subjects") ?: continue
+                    for (j in 0 until items.length()) {
+                        val subject = items.optJSONObject(j) ?: continue
+                        if (subject.optString("detailPath").isNotBlank()) subjects.add(subject)
+                    }
+                }
+            }
+
+            if (subjects.isEmpty()) continue
+            if (title.isBlank()) title = "MovieBox"
+
+            val key = listOf(
+                type,
+                title,
+                op.optString("itemDataId"),
+                subjects.joinToString(",") { it.optString("subjectId") }
+            ).joinToString("|")
+            if (!seen.add(key)) continue
+
+            sections.add(
+                HomeSection(
+                    opId = opId,
+                    type = type,
+                    title = title,
+                    itemDataId = op.optString("itemDataId"),
+                    subjects = subjects
+                )
+            )
+        }
+        return sections
+    }
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        if (page > 1) {
+            return newHomePageResponse(request.name, emptyList(), hasNext = false)
+        }
+
+        val sections = fetchHomeSections()
+        val lists = mutableListOf<HomePageList>()
+        for (section in sections) {
+            val items = section.subjects
+                .mapNotNull { toSearchResponseFromJson(it) }
+                .distinctBy { it.url }
+            if (items.isNotEmpty()) {
+                lists.add(HomePageList(section.title, items))
+            }
+        }
+        return newHomePageResponse(lists, hasNext = false)
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
