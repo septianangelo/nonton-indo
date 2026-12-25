@@ -406,15 +406,22 @@ class MovieBox : MainAPI() {
         }.sortedBy { it.first }
 
         val out = ByteArrayOutputStream()
-        fun put(bytes: ByteArray) {
-            out.write(bytes.size ushr 24)
-            out.write(bytes.size ushr 16)
-            out.write(bytes.size ushr 8)
-            out.write(bytes.size)
+        fun raw(bytes: ByteArray) {
             out.write(bytes)
         }
-        put("wefeed-play-sign-v1".toByteArray())
-        put(
+        fun put(bytes: ByteArray) {
+            raw(
+                byteArrayOf(
+                    (bytes.size ushr 24).toByte(),
+                    (bytes.size ushr 16).toByte(),
+                    (bytes.size ushr 8).toByte(),
+                    bytes.size.toByte()
+                )
+            )
+            raw(bytes)
+        }
+        raw("wefeed-play-sign-v1".toByteArray())
+        raw(
             byteArrayOf(
                 (pairs.size ushr 24).toByte(),
                 (pairs.size ushr 16).toByte(),
@@ -451,6 +458,7 @@ class MovieBox : MainAPI() {
 
             val headers = mapOf(
                 "Accept" to "application/json",
+                "Content-Type" to "application/json",
                 "User-Agent" to USER_AGENT,
                 "X-Client-Info" to """{"timezone":"Asia/Jakarta"}""",
                 "X-Request-Lang" to "en",
